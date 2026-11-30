@@ -1,9 +1,9 @@
 {
   "appUpdate": {
-    "versionCode": 40,
-    "versionName": "0.0.40-beta",
-    "changelog": "Added refresh buttons, fixed anime collections dropdown scroll, and sorted wallpapers newest-first.",
-    "downloadUrl": "https://github.com/MorhPanel/WallNice/releases/download/v0.0.40-beta/app-release.apk"
+    "versionCode": 41,
+    "versionName": "0.0.41-beta",
+    "changelog": "User-created Collections with 2x2 collages, long-press saving, and folder-based auto-rotation.",
+    "downloadUrl": "https://github.com/MorhPanel/WallNice/releases/download/v0.0.41-beta/app-release.apk"
   },
   "categories": [
     "All",
