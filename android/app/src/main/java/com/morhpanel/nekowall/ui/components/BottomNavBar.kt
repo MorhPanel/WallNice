@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
@@ -46,7 +46,7 @@ enum class NavigationTab(
 ) {
     HOME("Home", Icons.Default.Home),
     CATEGORIES("Categories", Icons.Default.GridView),
-    FAVORITES("Favorites", Icons.Default.Favorite),
+    COLLECTIONS("Collections", Icons.Default.CollectionsBookmark),
     ME("Me", Icons.Default.Person)
 }
 

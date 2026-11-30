@@ -104,6 +104,7 @@ fun SettingsScreen(
     val favoriteSize = DownloadHelper.favoritesSize(context)
     val playlistSize = DownloadHelper.playlistSize(context)
     val playlistCount = PlaylistManager.getEntries(context).size
+    val activeRotationFolder = remember { PlaylistManager.getActiveCollectionName(context) }
     val scrollState = rememberScrollState()
     val categoryCounts = remember(wallpapers) {
         wallpapers.groupingBy { it.category.ifBlank { "All" } }
@@ -272,22 +273,32 @@ fun SettingsScreen(
             Spacer(Modifier.height(WallNiceSpacing.xl))
             SettingsSectionHeader(
                 icon = Icons.AutoMirrored.Filled.PlaylistPlay,
-                title = "Rotation playlist",
+                title = "Folder auto-rotation",
                 tint = NeonPink,
-                detail = "Automatically cycle saved wallpapers"
+                detail = "Automatically cycle wallpapers from a collection"
             )
             Spacer(Modifier.height(WallNiceSpacing.xs))
             SettingsCard {
-                SettingsValueRow("Saved wallpapers", playlistCount.toString(), valueTint = NeonCyan)
+                SettingsValueRow(
+                    label = "Active folder",
+                    value = activeRotationFolder ?: "None selected",
+                    valueTint = if (activeRotationFolder != null) NeonCyan else TextMuted
+                )
+                SettingsDivider()
+                SettingsValueRow("Folder wallpapers", playlistCount.toString(), valueTint = NeonCyan)
                 SettingsDivider()
                 SettingsSwitchRow(
                     label = "Automatic rotation",
                     detail = "Rotates videos with the live engine, or static wallpapers when it is inactive",
                     checked = rotationEnabled,
                     onCheckedChange = { enabled ->
-                        rotationEnabled = enabled
-                        WallNicePreferences.setRotationEnabled(context, enabled)
-                        if (enabled) PlaylistManager.schedule(context) else PlaylistManager.cancelSchedule(context)
+                        if (enabled && activeRotationFolder == null) {
+                            rotationStatus = "Select a folder in Collections first"
+                        } else {
+                            rotationEnabled = enabled
+                            WallNicePreferences.setRotationEnabled(context, enabled)
+                            if (enabled) PlaylistManager.schedule(context) else PlaylistManager.cancelSchedule(context)
+                        }
                     }
                 )
                 SettingsDivider()
@@ -312,7 +323,7 @@ fun SettingsScreen(
                     onClick = {
                         coroutineScope.launch {
                             rotationStatus = "Applying…"
-                            rotationStatus = if (PlaylistManager.rotateNow(context)) "Wallpaper changed" else "Add wallpapers or activate the live engine"
+                            rotationStatus = if (PlaylistManager.rotateNow(context)) "Wallpaper changed" else "Select a folder in Collections or activate the live engine"
                         }
                     }
                 )

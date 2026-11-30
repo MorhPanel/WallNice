@@ -12,6 +12,7 @@ object WallNicePreferences {
     const val KEY_AUTO_PLAY_PREVIEWS = "auto_play_previews"
     const val KEY_ROTATION_ENABLED = "playlist_rotation_enabled"
     const val KEY_ROTATION_INTERVAL_HOURS = "playlist_rotation_interval_hours"
+    const val KEY_ROTATION_COLLECTION_ID = "rotation_collection_id"
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -63,5 +64,13 @@ object WallNicePreferences {
 
     fun setRotationIntervalHours(context: Context, hours: Int) {
         prefs(context).edit().putInt(KEY_ROTATION_INTERVAL_HOURS, hours.coerceIn(1, 24)).apply()
+    }
+
+    fun getRotationCollectionId(context: Context): String? {
+        return prefs(context).getString(KEY_ROTATION_COLLECTION_ID, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun setRotationCollectionId(context: Context, collectionId: String?) {
+        prefs(context).edit().putString(KEY_ROTATION_COLLECTION_ID, collectionId).apply()
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import com.morhpanel.nekowall.data.repository.FavoritesManager
 import java.io.File
 import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.CollectionsBookmark
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Fullscreen
@@ -113,13 +114,16 @@ import coil.request.SuccessResult
 import com.morhpanel.nekowall.data.models.MediaType
 import com.morhpanel.nekowall.data.models.WallpaperFitMode
 import com.morhpanel.nekowall.data.models.WallpaperItem
+import com.morhpanel.nekowall.data.repository.CollectionManager
 import com.morhpanel.nekowall.data.repository.PlaylistManager
 import com.morhpanel.nekowall.data.repository.WallNicePreferences
+import com.morhpanel.nekowall.data.repository.WallpaperRepository
 import com.morhpanel.nekowall.engine.DownloadHelper
 import com.morhpanel.nekowall.engine.ReportHelper
 import com.morhpanel.nekowall.engine.WallpaperBitmapProcessor
 import com.morhpanel.nekowall.engine.WallpaperHelper
 import com.morhpanel.nekowall.engine.WallpaperTarget
+import com.morhpanel.nekowall.ui.components.AddToCollectionDialog
 import com.morhpanel.nekowall.ui.components.HeartBurstButton
 import com.morhpanel.nekowall.ui.components.NavigationTab
 import com.morhpanel.nekowall.ui.components.ScanlineSuccessOverlay
@@ -168,6 +172,7 @@ fun PreviewScreen(
     var downloadToastMessage by remember { mutableStateOf<String?>(null) }
     var isDownloading by remember { mutableStateOf(false) }
     var showInfoDialog by remember { mutableStateOf(false) }
+    var showCollectionDialog by remember { mutableStateOf(false) }
 
     var isMuted by remember { mutableStateOf(false) }
     var showApplyDialog by remember { mutableStateOf(false) }
@@ -179,8 +184,18 @@ fun PreviewScreen(
     var fitMode by remember(wallpaper.id) {
         mutableStateOf(WallNicePreferences.getFitMode(context))
     }
-    var isInPlaylist by remember { mutableStateOf(PlaylistManager.contains(context, wallpaper.id)) }
-    var isPlaylistBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        CollectionManager.init(context)
+    }
+
+    val allWallpapers = remember {
+        WallpaperRepository.getOrLoadCachedCatalog(context)?.wallpapers.orEmpty()
+    }
+    val userCollections by CollectionManager.collections
+    val isInAnyCollection = remember(userCollections, wallpaper.id) {
+        userCollections.any { wallpaper.id in it.wallpaperIds }
+    }
 
     val favoriteIds by FavoritesManager.favoriteIds
     val isFavorite = favoriteIds.contains(wallpaper.id)
@@ -368,6 +383,7 @@ fun PreviewScreen(
             ) {
                 PreviewTopBar(
                     isFavorite = isFavorite,
+                    isInAnyCollection = isInAnyCollection,
                     isDownloading = isDownloading,
                     onToggleFavorite = {
                         val nowFav = FavoritesManager.toggleFavorite(context, wallpaper.id)
@@ -380,7 +396,17 @@ fun PreviewScreen(
                                 DownloadHelper.removeFavoriteFile(context, wallpaper.url, extension)
                             }
                         }
+                        val updatedFavIds = FavoritesManager.favoriteIds.value
+                        val favWallpapers = allWallpapers.filter { it.id in updatedFavIds }
+                        coroutineScope.launch {
+                            PlaylistManager.syncActiveCollectionIfMatches(
+                                context = context,
+                                collectionId = CollectionManager.FAVORITES_COLLECTION_ID,
+                                wallpapers = favWallpapers
+                            )
+                        }
                     },
+                    onOpenCollections = { showCollectionDialog = true },
                     onDownload = {
                         if (!isDownloading) {
                             coroutineScope.launch {
@@ -486,8 +512,6 @@ fun PreviewScreen(
                 WallpaperInfoDialog(
                     wallpaper = wallpaper,
                     fitMode = fitMode,
-                    isInPlaylist = isInPlaylist,
-                    isPlaylistBusy = isPlaylistBusy,
                     isMuted = isMuted,
                     onMuteToggle = { isMuted = !isMuted },
                     onFitModeToggle = {
@@ -496,30 +520,19 @@ fun PreviewScreen(
                         fitMode = supportedModes[nextIndex]
                         WallNicePreferences.setFitMode(context, fitMode)
                     },
-                    onPlaylistToggle = {
-                        if (!isPlaylistBusy) {
-                            coroutineScope.launch {
-                                isPlaylistBusy = true
-                                val success = try {
-                                    runCatching {
-                                        if (isInPlaylist) {
-                                            PlaylistManager.remove(context, wallpaper.id)
-                                        } else {
-                                            PlaylistManager.add(context, wallpaper, fitMode)
-                                        }
-                                    }.getOrDefault(false)
-                                } finally {
-                                    isPlaylistBusy = false
-                                }
-                                if (success) isInPlaylist = !isInPlaylist
-                            }
-                        }
-                    },
                     onOpenFullscreen = {
                         showInfoDialog = false
                         showFullscreenPreview = true
                     },
                     onDismiss = { showInfoDialog = false }
+                )
+            }
+
+            if (showCollectionDialog) {
+                AddToCollectionDialog(
+                    wallpaper = wallpaper,
+                    allWallpapers = allWallpapers,
+                    onDismiss = { showCollectionDialog = false }
                 )
             }
 
@@ -805,8 +818,10 @@ private fun MediaErrorState() {
 @Composable
 private fun PreviewTopBar(
     isFavorite: Boolean,
+    isInAnyCollection: Boolean,
     isDownloading: Boolean,
     onToggleFavorite: () -> Unit,
+    onOpenCollections: () -> Unit,
     onDownload: () -> Unit,
     onOpenInfo: () -> Unit,
     onBack: () -> Unit
@@ -845,6 +860,26 @@ private fun PreviewTopBar(
                 isFavorite = isFavorite,
                 onClick = onToggleFavorite
             )
+
+            IconButton(
+                onClick = onOpenCollections,
+                modifier = Modifier
+                    .size(WallNiceSizes.minimumTouchTarget)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .border(
+                        width = 1.dp,
+                        color = if (isInAnyCollection) NeonCyan.copy(alpha = 0.75f) else OutlineSubtle,
+                        shape = CircleShape
+                    )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CollectionsBookmark,
+                    contentDescription = "Save to collection",
+                    tint = if (isInAnyCollection) NeonCyan else Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
 
             IconButton(
                 onClick = onDownload,
@@ -942,12 +977,9 @@ private fun PreviewApplyButton(
 private fun WallpaperInfoDialog(
     wallpaper: WallpaperItem,
     fitMode: WallpaperFitMode,
-    isInPlaylist: Boolean,
-    isPlaylistBusy: Boolean,
     isMuted: Boolean,
     onMuteToggle: () -> Unit,
     onFitModeToggle: () -> Unit,
-    onPlaylistToggle: () -> Unit,
     onOpenFullscreen: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1018,24 +1050,6 @@ private fun WallpaperInfoDialog(
                 ) {
                     Text("Display Fit Mode", color = TextPrimary)
                     Text(fitMode.label, color = NeonCyan, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(SurfaceLow)
-                        .clickable(enabled = !isPlaylistBusy, onClick = onPlaylistToggle)
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Rotation Playlist", color = TextPrimary)
-                    Text(
-                        if (isInPlaylist) "In Playlist" else "Add to Playlist",
-                        color = if (isInPlaylist) NeonPink else TextSecondary,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
                 if (wallpaper.mediaType == MediaType.VIDEO) {
                     Spacer(Modifier.height(10.dp))

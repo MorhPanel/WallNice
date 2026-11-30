@@ -32,14 +32,43 @@ class CatalogAndUiRuleTests(unittest.TestCase):
 
         for rel in (
             "android/app/src/main/java/com/morhpanel/nekowall/data/models/WallpaperItem.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/data/models/UserCollection.kt",
             "android/app/src/main/java/com/morhpanel/nekowall/data/repository/WallpaperRepository.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/data/repository/CollectionManager.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/data/repository/PlaylistManager.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/data/repository/WallNicePreferences.kt",
             "android/app/src/main/java/com/morhpanel/nekowall/ui/components/WallNiceComponents.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/ui/components/CollectionComponents.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/ui/components/BottomNavBar.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/ui/components/WallpaperCard.kt",
             "android/app/src/main/java/com/morhpanel/nekowall/ui/screens/HomeScreen.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/ui/screens/PreviewScreen.kt",
+            "android/app/src/main/java/com/morhpanel/nekowall/ui/screens/SettingsScreen.kt",
         ):
             src = read_text(rel)
             stripped = re.sub(r'"(?:\\.|[^"\\])*"', '""', src)
             self.assertNotIn("//", stripped, f"Line comment found in {rel}")
             self.assertNotIn("/*", stripped, f"Block comment found in {rel}")
+
+    def test_collections_and_folder_rotation_rules(self):
+        nav = read_text("android/app/src/main/java/com/morhpanel/nekowall/ui/components/BottomNavBar.kt")
+        collection_mgr = read_text("android/app/src/main/java/com/morhpanel/nekowall/data/repository/CollectionManager.kt")
+        playlist_mgr = read_text("android/app/src/main/java/com/morhpanel/nekowall/data/repository/PlaylistManager.kt")
+        preview = read_text("android/app/src/main/java/com/morhpanel/nekowall/ui/screens/PreviewScreen.kt")
+        home = read_text("android/app/src/main/java/com/morhpanel/nekowall/ui/screens/HomeScreen.kt")
+
+        self.assertIn("COLLECTIONS(", nav)
+        self.assertNotIn("FAVORITES(", nav)
+        self.assertIn("object CollectionManager", collection_mgr)
+        self.assertIn("createCollection", collection_mgr)
+        self.assertIn("renameCollection", collection_mgr)
+        self.assertIn("deleteCollection", collection_mgr)
+        self.assertIn("pruneMissingWallpapers", collection_mgr)
+        self.assertIn("activateCollectionRotation", playlist_mgr)
+        self.assertIn("AddToCollectionDialog", preview)
+        self.assertNotIn("Add to Playlist", preview)
+        self.assertIn("activeCollectionId by rememberSaveable", home)
+        self.assertIn("CollectionCard", home)
 
 
 if __name__ == "__main__":

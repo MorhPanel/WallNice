@@ -59,52 +59,99 @@ object PlaylistManager {
         }.getOrDefault(emptyList())
     }
 
-    fun contains(context: Context, id: String): Boolean {
-        return getEntries(context).any { it.id == id }
+    fun getActiveCollectionId(context: Context): String? {
+        return WallNicePreferences.getRotationCollectionId(context)
     }
 
-    suspend fun add(context: Context, wallpaper: WallpaperItem, fitMode: WallpaperFitMode): Boolean = withContext(Dispatchers.IO) {
-        if (contains(context, wallpaper.id)) return@withContext true
-        val extension = when (wallpaper.mediaType) {
-            MediaType.VIDEO -> "mp4"
-            MediaType.GIF -> "gif"
-            MediaType.IMAGE -> wallpaper.url.substringAfterLast('.', "jpg").substringBefore('?').lowercase()
-        }
-        val source = DownloadHelper.getCachedFile(context, wallpaper.url, extension)
-            ?: DownloadHelper.downloadToCache(context, wallpaper.url, extension)
-            ?: return@withContext false
+    fun isCollectionActive(context: Context, collectionId: String): Boolean {
+        return WallNicePreferences.isRotationEnabled(context) &&
+            WallNicePreferences.getRotationCollectionId(context) == collectionId
+    }
+
+    fun getActiveCollectionName(context: Context): String? {
+        val id = WallNicePreferences.getRotationCollectionId(context) ?: return null
+        if (id == CollectionManager.FAVORITES_COLLECTION_ID) return "Favorites"
+        return CollectionManager.getCollection(context, id)?.name
+    }
+
+    suspend fun activateCollectionRotation(
+        context: Context,
+        collectionId: String,
+        wallpapers: List<WallpaperItem>,
+        fitMode: WallpaperFitMode = WallNicePreferences.getFitMode(context)
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (wallpapers.isEmpty()) return@withContext false
         val playlistDir = File(context.filesDir, "playlist")
         if (!playlistDir.exists() && !playlistDir.mkdirs()) return@withContext false
-        val safeId = wallpaper.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
-        val target = File(playlistDir, "${safeId}.${source.extension.ifBlank { extension }}")
-        if (target.parentFile?.canonicalFile != playlistDir.canonicalFile) return@withContext false
-        runCatching { source.copyTo(target, overwrite = true) }.getOrElse { return@withContext false }
-        if (!target.isFile || target.length() <= 0L) return@withContext false
 
-        val next = getEntries(context) + PlaylistEntry(
-            id = wallpaper.id,
-            title = wallpaper.title,
-            mediaType = wallpaper.mediaType,
-            localPath = target.absolutePath,
-            fitMode = fitMode
-        )
-        saveEntries(context, next)
+        val nextEntries = buildList {
+            for (wallpaper in wallpapers) {
+                val entry = cacheWallpaperForPlaylist(context, playlistDir, wallpaper, fitMode)
+                if (entry != null) add(entry)
+            }
+        }
+        if (nextEntries.isEmpty()) return@withContext false
+
+        val validPaths = nextEntries.map { it.localPath }.toSet()
+        playlistDir.listFiles()?.forEach { file ->
+            if (file.absolutePath !in validPaths) {
+                runCatching { file.delete() }
+            }
+        }
+
+        WallNicePreferences.setRotationCollectionId(context, collectionId)
+        WallNicePreferences.setRotationEnabled(context, true)
+        prefs(context).edit().putInt(KEY_INDEX, -1).apply()
+        saveEntries(context, nextEntries)
         true
     }
 
-    fun remove(context: Context, id: String): Boolean {
-        val entries = getEntries(context)
-        val removed = entries.firstOrNull { it.id == id } ?: return false
-        val playlistDir = File(context.filesDir, "playlist")
-        runCatching {
-            val target = File(removed.localPath)
-            if (target.parentFile?.canonicalFile == playlistDir.canonicalFile) target.delete()
+    suspend fun syncActiveCollectionIfMatches(
+        context: Context,
+        collectionId: String,
+        wallpapers: List<WallpaperItem>,
+        fitMode: WallpaperFitMode = WallNicePreferences.getFitMode(context)
+    ) = withContext(Dispatchers.IO) {
+        if (WallNicePreferences.getRotationCollectionId(context) != collectionId) return@withContext
+        if (wallpapers.isEmpty()) {
+            clearActiveCollectionRotation(context)
+            return@withContext
         }
-        saveEntries(context, entries.filterNot { it.id == id })
-        return true
+        val playlistDir = File(context.filesDir, "playlist")
+        if (!playlistDir.exists() && !playlistDir.mkdirs()) return@withContext
+
+        val nextEntries = buildList {
+            for (wallpaper in wallpapers) {
+                val entry = cacheWallpaperForPlaylist(context, playlistDir, wallpaper, fitMode)
+                if (entry != null) add(entry)
+            }
+        }
+        if (nextEntries.isEmpty()) {
+            clearActiveCollectionRotation(context)
+            return@withContext
+        }
+        val validPaths = nextEntries.map { it.localPath }.toSet()
+        playlistDir.listFiles()?.forEach { file ->
+            if (file.absolutePath !in validPaths) {
+                runCatching { file.delete() }
+            }
+        }
+        saveEntries(context, nextEntries)
+    }
+
+    fun clearActiveCollectionRotation(context: Context) {
+        val playlistDir = File(context.filesDir, "playlist")
+        playlistDir.listFiles()?.forEach { file ->
+            runCatching { file.delete() }
+        }
+        WallNicePreferences.setRotationCollectionId(context, null)
+        WallNicePreferences.setRotationEnabled(context, false)
+        prefs(context).edit().putInt(KEY_INDEX, -1).apply()
+        saveEntries(context, emptyList())
     }
 
     suspend fun rotateNow(context: Context): Boolean = withContext(Dispatchers.IO) {
+        if (WallNicePreferences.getRotationCollectionId(context) == null) return@withContext false
         val availableEntries = getEntries(context).filter { File(it.localPath).isFile }
         val liveEngineActive = WallpaperHelper.isLiveWallpaperActive(context)
         val entries = if (liveEngineActive) {
@@ -150,7 +197,10 @@ object PlaylistManager {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pendingIntent = rotationPendingIntent(context)
         alarmManager.cancel(pendingIntent)
-        if (!WallNicePreferences.isRotationEnabled(context) || getEntries(context).isEmpty()) return
+        if (!WallNicePreferences.isRotationEnabled(context) ||
+            WallNicePreferences.getRotationCollectionId(context) == null ||
+            getEntries(context).isEmpty()
+        ) return
         val interval = WallNicePreferences.getRotationIntervalHours(context) * 60L * 60L * 1000L
         alarmManager.setInexactRepeating(
             AlarmManager.RTC_WAKEUP,
@@ -163,6 +213,42 @@ object PlaylistManager {
     fun cancelSchedule(context: Context) {
         val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         alarmManager.cancel(rotationPendingIntent(context))
+    }
+
+    private suspend fun cacheWallpaperForPlaylist(
+        context: Context,
+        playlistDir: File,
+        wallpaper: WallpaperItem,
+        fitMode: WallpaperFitMode
+    ): PlaylistEntry? {
+        val extension = when (wallpaper.mediaType) {
+            MediaType.VIDEO -> "mp4"
+            MediaType.GIF -> "gif"
+            MediaType.IMAGE -> wallpaper.url.substringAfterLast('.', "jpg").substringBefore('?').lowercase()
+        }
+        val safeId = wallpaper.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        val existingTarget = playlistDir.listFiles()?.firstOrNull {
+            it.nameWithoutExtension == safeId && it.isFile && it.length() > 0L
+        }
+        val target = if (existingTarget != null) {
+            existingTarget
+        } else {
+            val source = DownloadHelper.getCachedFile(context, wallpaper.url, extension)
+                ?: DownloadHelper.downloadToCache(context, wallpaper.url, extension)
+                ?: return null
+            val candidate = File(playlistDir, "${safeId}.${source.extension.ifBlank { extension }}")
+            if (candidate.parentFile?.canonicalFile != playlistDir.canonicalFile) return null
+            runCatching { source.copyTo(candidate, overwrite = true) }.getOrElse { return null }
+            if (!candidate.isFile || candidate.length() <= 0L) return null
+            candidate
+        }
+        return PlaylistEntry(
+            id = wallpaper.id,
+            title = wallpaper.title,
+            mediaType = wallpaper.mediaType,
+            localPath = target.absolutePath,
+            fitMode = fitMode
+        )
     }
 
     private fun rotationPendingIntent(context: Context): PendingIntent {

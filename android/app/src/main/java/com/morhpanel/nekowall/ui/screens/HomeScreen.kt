@@ -44,13 +44,18 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CollectionsBookmark
+import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -58,6 +63,7 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -96,14 +102,22 @@ import kotlinx.coroutines.withContext
 import com.morhpanel.nekowall.data.models.AppUpdateInfo
 import com.morhpanel.nekowall.data.models.MediaFilter
 import com.morhpanel.nekowall.data.models.MediaType
+import com.morhpanel.nekowall.data.models.UserCollection
 import com.morhpanel.nekowall.data.models.WallpaperItem
 import com.morhpanel.nekowall.data.models.matches
+import com.morhpanel.nekowall.data.repository.CollectionManager
+import com.morhpanel.nekowall.data.repository.CollectionMutationResult
 import com.morhpanel.nekowall.data.repository.FavoritesManager
+import com.morhpanel.nekowall.data.repository.PlaylistManager
 import com.morhpanel.nekowall.data.repository.WallNicePreferences
 import com.morhpanel.nekowall.data.repository.WallpaperRepository
+import com.morhpanel.nekowall.ui.components.AddToCollectionDialog
 import com.morhpanel.nekowall.ui.components.CategoryCard
 import com.morhpanel.nekowall.ui.components.CategoryItem
 import com.morhpanel.nekowall.ui.components.CategoryPill
+import com.morhpanel.nekowall.ui.components.CollectionCard
+import com.morhpanel.nekowall.ui.components.CreateOrRenameCollectionDialog
+import com.morhpanel.nekowall.ui.components.DeleteCollectionDialog
 import com.morhpanel.nekowall.ui.components.EmptyStatePanel
 import com.morhpanel.nekowall.ui.components.NavigationTab
 import com.morhpanel.nekowall.ui.components.SkeletonWallpaperCard
@@ -237,10 +251,12 @@ fun HomeScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val windowInfo = LocalWindowInfo.current
     val favoriteIds by FavoritesManager.favoriteIds
+    val userCollections by CollectionManager.collections
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var selectedCategory by rememberSaveable { mutableStateOf("All") }
     var activeCategoryDetail by rememberSaveable { mutableStateOf<String?>(null) }
+    var activeCollectionId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedAnimeSubcategories by rememberSaveable(stateSaver = AnimeSubcategorySetSaver) { mutableStateOf(setOf("All Anime")) }
     var isAnimeDropdownOpen by rememberSaveable { mutableStateOf(false) }
     var selectedMediaFilter by rememberSaveable(stateSaver = MediaFilterSetSaver) { mutableStateOf(setOf(MediaFilter.ALL)) }
@@ -248,6 +264,13 @@ fun HomeScreen(
     var wallpapers by remember { mutableStateOf(emptyList<WallpaperItem>()) }
     var isLoading by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var collectionTargetWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
+    var showCreateCollectionDialog by remember { mutableStateOf(false) }
+    var renameTargetCollection by remember { mutableStateOf<UserCollection?>(null) }
+    var deleteTargetCollection by remember { mutableStateOf<UserCollection?>(null) }
+    var isRotationSyncBusy by remember { mutableStateOf(false) }
+    var activeRotationCollectionId by remember { mutableStateOf(PlaylistManager.getActiveCollectionId(context)) }
+    var isRotationEnabled by remember { mutableStateOf(WallNicePreferences.isRotationEnabled(context)) }
     val gridState = homeGridState
 
     var isAppForeground by remember {
@@ -311,6 +334,10 @@ fun HomeScreen(
             WallpaperRepository.fetchCatalog(context)
                 .onSuccess { response ->
                     wallpapers = response.wallpapers
+                    CollectionManager.pruneMissingWallpapers(
+                        context = context,
+                        validIds = response.wallpapers.map { it.id }.toSet()
+                    )
                     response.updateInfo?.let(onUpdateAvailable)
                 }
                 .onFailure { error ->
@@ -324,6 +351,9 @@ fun HomeScreen(
 
     LaunchedEffect(Unit) {
         FavoritesManager.init(context)
+        CollectionManager.init(context)
+        activeRotationCollectionId = PlaylistManager.getActiveCollectionId(context)
+        isRotationEnabled = WallNicePreferences.isRotationEnabled(context)
         val cachedCatalog = withContext(Dispatchers.IO) {
             WallpaperRepository.getOrLoadCachedCatalog(context)
         }
@@ -469,15 +499,26 @@ fun HomeScreen(
 
     val onOpenSettings = { showSettings = true }
 
+    LaunchedEffect(showSettings) {
+        if (!showSettings) {
+            activeRotationCollectionId = PlaylistManager.getActiveCollectionId(context)
+            isRotationEnabled = WallNicePreferences.isRotationEnabled(context)
+        }
+    }
+
     BackHandler(enabled = showSettings) {
         showSettings = false
     }
 
-    BackHandler(enabled = !showSettings && activeCategoryDetail != null) {
+    BackHandler(enabled = !showSettings && activeCategoryDetail != null && currentTab == NavigationTab.CATEGORIES) {
         activeCategoryDetail = null
     }
 
-    BackHandler(enabled = !showSettings && activeCategoryDetail == null && currentTab != NavigationTab.HOME) {
+    BackHandler(enabled = !showSettings && activeCollectionId != null && currentTab == NavigationTab.COLLECTIONS) {
+        activeCollectionId = null
+    }
+
+    BackHandler(enabled = !showSettings && activeCategoryDetail == null && activeCollectionId == null && currentTab != NavigationTab.HOME) {
         onTabSelected(NavigationTab.HOME)
     }
 
@@ -491,6 +532,9 @@ fun HomeScreen(
                         onTabSelected(tab)
                         if (tab != NavigationTab.CATEGORIES) {
                             activeCategoryDetail = null
+                        }
+                        if (tab != NavigationTab.COLLECTIONS) {
+                            activeCollectionId = null
                         }
                     }
                 )
@@ -596,6 +640,7 @@ fun HomeScreen(
                                         wallpaper = item,
                                         autoPlay = autoPlay,
                                         onClick = { onWallpaperSelected(item) },
+                                        onLongClick = { collectionTargetWallpaper = item },
                                         sharedTransitionScope = sharedTransitionScope,
                                         animatedVisibilityScope = animatedVisibilityScope,
                                         modifier = Modifier.staggeredEntrance(
@@ -712,6 +757,7 @@ fun HomeScreen(
                                     wallpaper = item,
                                     autoPlay = autoPlay,
                                     onClick = { onWallpaperSelected(item) },
+                                    onLongClick = { collectionTargetWallpaper = item },
                                     sharedTransitionScope = sharedTransitionScope,
                                     animatedVisibilityScope = animatedVisibilityScope
                                 )
@@ -721,36 +767,44 @@ fun HomeScreen(
                 }
             }
 
-            NavigationTab.FAVORITES -> {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(bottom = innerPadding.calculateBottomPadding())
-                ) {
-                    Text(
-                        text = "Favorites",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        modifier = Modifier
-                            .statusBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 14.dp)
-                    )
+            NavigationTab.COLLECTIONS -> {
+                val wallpaperById = remember(wallpapers) { wallpapers.associateBy { it.id } }
+                val activeCollection = remember(activeCollectionId, userCollections) {
+                    userCollections.firstOrNull { it.id == activeCollectionId }
+                }
 
-                    if (favoriteWallpapers.isEmpty()) {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
+                if (activeCollectionId != null && activeCollectionId != CollectionManager.FAVORITES_COLLECTION_ID && activeCollection == null) {
+                    activeCollectionId = null
+                }
+
+                if (activeCollectionId == null) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            EmptyStatePanel(
-                                icon = Icons.Default.FavoriteBorder,
-                                title = "No favorites yet",
-                                message = "No favorite wallpapers yet.",
-                                actionLabel = "Explore wallpapers",
-                                onAction = { onTabSelected(NavigationTab.HOME) }
+                            Text(
+                                text = "Collections",
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            WallNiceIconButton(
+                                icon = Icons.Default.CreateNewFolder,
+                                contentDescription = "Create collection",
+                                onClick = { showCreateCollectionDialog = true },
+                                tint = NeonPink
                             )
                         }
-                    } else {
+
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2),
                             state = favoritesGridState,
@@ -759,15 +813,174 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            itemsIndexed(favoriteWallpapers, key = { _, it -> it.id }) { index, item ->
-                                val autoPlay = item.id in visibleItemKeys
-                                WallpaperCard(
-                                    wallpaper = item,
-                                    autoPlay = autoPlay,
-                                    onClick = { onWallpaperSelected(item) },
-                                    sharedTransitionScope = sharedTransitionScope,
-                                    animatedVisibilityScope = animatedVisibilityScope
+                            item(key = CollectionManager.FAVORITES_COLLECTION_ID) {
+                                CollectionCard(
+                                    title = "Favorites",
+                                    itemCount = favoriteWallpapers.size,
+                                    previewWallpapers = favoriteWallpapers.take(4),
+                                    isBuiltInFavorites = true,
+                                    isRotating = isRotationEnabled && activeRotationCollectionId == CollectionManager.FAVORITES_COLLECTION_ID,
+                                    onClick = { activeCollectionId = CollectionManager.FAVORITES_COLLECTION_ID }
                                 )
+                            }
+
+                            items(userCollections, key = { it.id }) { collection ->
+                                val folderWallpapers = collection.wallpaperIds.mapNotNull { wallpaperById[it] }
+                                CollectionCard(
+                                    title = collection.name,
+                                    itemCount = folderWallpapers.size,
+                                    previewWallpapers = folderWallpapers.take(4),
+                                    isBuiltInFavorites = false,
+                                    isRotating = isRotationEnabled && activeRotationCollectionId == collection.id,
+                                    onClick = { activeCollectionId = collection.id },
+                                    onRename = { renameTargetCollection = collection },
+                                    onDelete = { deleteTargetCollection = collection }
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val currentFolderId = activeCollectionId ?: CollectionManager.FAVORITES_COLLECTION_ID
+                    val isFavoritesFolder = currentFolderId == CollectionManager.FAVORITES_COLLECTION_ID
+                    val folderTitle = if (isFavoritesFolder) "Favorites" else activeCollection?.name.orEmpty()
+                    val folderWallpapers = if (isFavoritesFolder) {
+                        favoriteWallpapers
+                    } else {
+                        activeCollection?.wallpaperIds.orEmpty().mapNotNull { wallpaperById[it] }
+                    }
+                    val isFolderRotating = isRotationEnabled && activeRotationCollectionId == currentFolderId
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(onClick = { activeCollectionId = null }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back to collections",
+                                    tint = Color.White
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = folderTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (folderWallpapers.size == 1) "1 wallpaper" else "${folderWallpapers.size} wallpapers",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary
+                                )
+                            }
+                            if (folderWallpapers.isNotEmpty()) {
+                                val chipBg = if (isFolderRotating) NeonCyan.copy(alpha = 0.16f) else SurfaceLow
+                                val chipBorder = if (isFolderRotating) NeonCyan else OutlineStrong
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(WallNiceRadii.pill))
+                                        .background(chipBg)
+                                        .border(1.dp, chipBorder, RoundedCornerShape(WallNiceRadii.pill))
+                                        .clickable(enabled = !isRotationSyncBusy) {
+                                            coroutineScope.launch {
+                                                isRotationSyncBusy = true
+                                                if (isFolderRotating) {
+                                                    PlaylistManager.clearActiveCollectionRotation(context)
+                                                    activeRotationCollectionId = null
+                                                    isRotationEnabled = false
+                                                } else {
+                                                    val activated = PlaylistManager.activateCollectionRotation(
+                                                        context = context,
+                                                        collectionId = currentFolderId,
+                                                        wallpapers = folderWallpapers
+                                                    )
+                                                    if (activated) {
+                                                        activeRotationCollectionId = currentFolderId
+                                                        isRotationEnabled = true
+                                                    }
+                                                }
+                                                isRotationSyncBusy = false
+                                            }
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isRotationSyncBusy) {
+                                        CircularProgressIndicator(
+                                            color = NeonCyan,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Autorenew,
+                                            contentDescription = null,
+                                            tint = if (isFolderRotating) NeonCyan else TextSecondary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isFolderRotating) "Rotating" else "Auto-rotate",
+                                        color = if (isFolderRotating) NeonCyan else TextPrimary,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (folderWallpapers.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                EmptyStatePanel(
+                                    icon = if (isFavoritesFolder) Icons.Default.FavoriteBorder else Icons.Default.CollectionsBookmark,
+                                    title = if (isFavoritesFolder) "No favorites yet" else "Collection is empty",
+                                    message = if (isFavoritesFolder) {
+                                        "No favorite wallpapers yet."
+                                    } else {
+                                        "Long-press any wallpaper or tap the folder icon in preview to add it here."
+                                    },
+                                    actionLabel = "Explore wallpapers",
+                                    onAction = {
+                                        activeCollectionId = null
+                                        onTabSelected(NavigationTab.HOME)
+                                    }
+                                )
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                state = favoritesGridState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                itemsIndexed(folderWallpapers, key = { _, it -> it.id }) { _, item ->
+                                    val autoPlay = item.id in visibleItemKeys
+                                    WallpaperCard(
+                                        wallpaper = item,
+                                        autoPlay = autoPlay,
+                                        onClick = { onWallpaperSelected(item) },
+                                        onLongClick = { collectionTargetWallpaper = item },
+                                        sharedTransitionScope = sharedTransitionScope,
+                                        animatedVisibilityScope = animatedVisibilityScope
+                                    )
+                                }
                             }
                         }
                     }
@@ -787,6 +1000,62 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    collectionTargetWallpaper?.let { target ->
+        AddToCollectionDialog(
+            wallpaper = target,
+            allWallpapers = wallpapers,
+            onDismiss = { collectionTargetWallpaper = null }
+        )
+    }
+
+    if (showCreateCollectionDialog) {
+        CreateOrRenameCollectionDialog(
+            title = "New Collection",
+            confirmLabel = "Create",
+            onConfirm = { newName ->
+                when (val result = CollectionManager.createCollection(context, newName)) {
+                    is CollectionMutationResult.Success -> null
+                    is CollectionMutationResult.Error -> result.message
+                }
+            },
+            onDismiss = { showCreateCollectionDialog = false }
+        )
+    }
+
+    renameTargetCollection?.let { target ->
+        CreateOrRenameCollectionDialog(
+            title = "Rename Collection",
+            confirmLabel = "Save",
+            initialName = target.name,
+            onConfirm = { newName ->
+                when (val result = CollectionManager.renameCollection(context, target.id, newName)) {
+                    is CollectionMutationResult.Success -> null
+                    is CollectionMutationResult.Error -> result.message
+                }
+            },
+            onDismiss = { renameTargetCollection = null }
+        )
+    }
+
+    deleteTargetCollection?.let { target ->
+        DeleteCollectionDialog(
+            collectionName = target.name,
+            onConfirm = {
+                if (activeCollectionId == target.id) {
+                    activeCollectionId = null
+                }
+                if (activeRotationCollectionId == target.id) {
+                    PlaylistManager.clearActiveCollectionRotation(context)
+                    activeRotationCollectionId = null
+                    isRotationEnabled = false
+                }
+                CollectionManager.deleteCollection(context, target.id)
+                deleteTargetCollection = null
+            },
+            onDismiss = { deleteTargetCollection = null }
+        )
     }
 }
 }
